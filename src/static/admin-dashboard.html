@@ -394,6 +394,7 @@
                 <button class="tab-btn" onclick="showTab('complaints')">Complaints</button>
                 <button class="tab-btn" onclick="showTab('votes')">Voting Data</button>
                 <button class="tab-btn" onclick="showTab('suggestions')">Menu Suggestions</button>
+                <button class="tab-btn" onclick="showTab('polls')">Polls</button>
                 <button class="tab-btn" onclick="showTab('analytics')">Analytics</button>
                 <button class="tab-btn" onclick="showTab('menu-pdf')">Menu PDF</button>
             </div>
@@ -429,6 +430,48 @@
                     <h3>💡 Menu Suggestions</h3>
                     <div id="suggestions-table-container">
                         <div class="loading">Loading suggestions data...</div>
+                    </div>
+                </div>
+
+                <!-- Polls Tab -->
+                <div id="polls-tab" class="tab-panel" style="display: none;">
+                    <h3>📊 Polls Management</h3>
+                    <div class="poll-management-section">
+                        <div class="poll-create-section">
+                            <h4>Create New Poll</h4>
+                            <form id="pollCreateForm" class="poll-create-form">
+                                <div class="form-group">
+                                    <label for="pollTitle">Poll Title</label>
+                                    <input type="text" id="pollTitle" name="pollTitle" required>
+                                </div>
+                                <div class="form-group">
+                                    <label for="pollDescription">Description (Optional)</label>
+                                    <textarea id="pollDescription" name="pollDescription" rows="3"></textarea>
+                                </div>
+                                <div class="form-group">
+                                    <label for="pollExpires">Expires At (Optional)</label>
+                                    <input type="datetime-local" id="pollExpires" name="pollExpires">
+                                </div>
+                                <div class="form-group">
+                                    <label>
+                                        <input type="checkbox" id="allowMultipleVotes" name="allowMultipleVotes">
+                                        Allow multiple votes per user
+                                    </label>
+                                </div>
+                                <div class="form-group">
+                                    <label>Poll Options</label>
+                                    <div id="pollOptions">
+                                        <input type="text" class="poll-option-input" placeholder="Option 1" required>
+                                        <input type="text" class="poll-option-input" placeholder="Option 2" required>
+                                    </div>
+                                    <button type="button" onclick="addPollOption()">Add Option</button>
+                                </div>
+                                <button type="submit" class="create-poll-btn">Create Poll</button>
+                            </form>
+                        </div>
+                        <div id="polls-table-container">
+                            <div class="loading">Loading polls data...</div>
+                        </div>
                     </div>
                 </div>
 
@@ -557,6 +600,10 @@
                         endpoint = '/api/admin/menu-suggestions';
                         containerId = 'suggestions-table-container';
                         break;
+                    case 'polls':
+                        endpoint = '/api/admin/polls';
+                        containerId = 'polls-table-container';
+                        break;
                     case 'analytics':
                         loadAnalytics();
                         return;
@@ -604,6 +651,9 @@
                     break;
                 case 'suggestions':
                     html = createSuggestionsTable(data);
+                    break;
+                case 'polls':
+                    html = createPollsTable(data);
                     break;
             }
             
@@ -1021,3 +1071,201 @@
     </script>
 </body>
 </html>
+
+        // Create polls table
+        function createPollsTable(data) {
+            if (!data || data.length === 0) {
+                return '<div class="no-data">No polls data available</div>';
+            }
+            
+            let html = `
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Title</th>
+                            <th>Description</th>
+                            <th>Total Votes</th>
+                            <th>Status</th>
+                            <th>Created</th>
+                            <th>Expires</th>
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+            `;
+            
+            data.forEach(item => {
+                const statusClass = item.is_active ? 'status-resolved' : 'status-pending';
+                const statusText = item.is_active ? 'Active' : 'Inactive';
+                const expiresText = item.expires_at ? new Date(item.expires_at).toLocaleDateString() : 'Never';
+                
+                html += `
+                    <tr>
+                        <td>${item.title}</td>
+                        <td>${item.description || 'N/A'}</td>
+                        <td>${item.total_votes}</td>
+                        <td><span class="status-badge ${statusClass}">${statusText}</span></td>
+                        <td>${new Date(item.created_at).toLocaleDateString()}</td>
+                        <td>${expiresText}</td>
+                        <td>
+                            <button class="action-btn btn-view" onclick="viewPollResults(${item.id})">Results</button>
+                            <button class="action-btn btn-resolve" onclick="togglePollStatus(${item.id}, ${!item.is_active})">${item.is_active ? 'Deactivate' : 'Activate'}</button>
+                        </td>
+                    </tr>
+                `;
+            });
+            
+            html += '</tbody></table>';
+            return html;
+        }
+
+        // Poll management functions
+        function addPollOption() {
+            const pollOptions = document.getElementById('pollOptions');
+            const optionCount = pollOptions.children.length + 1;
+            const newOption = document.createElement('input');
+            newOption.type = 'text';
+            newOption.className = 'poll-option-input';
+            newOption.placeholder = `Option ${optionCount}`;
+            newOption.required = true;
+            pollOptions.appendChild(newOption);
+        }
+
+        // Handle poll creation form
+        document.getElementById('pollCreateForm').addEventListener('submit', async function(e) {
+            e.preventDefault();
+            
+            const formData = new FormData(e.target);
+            const title = formData.get('pollTitle');
+            const description = formData.get('pollDescription');
+            const expires = formData.get('pollExpires');
+            const allowMultiple = formData.get('allowMultipleVotes') === 'on';
+            
+            // Get poll options
+            const optionInputs = document.querySelectorAll('.poll-option-input');
+            const options = [];
+            optionInputs.forEach(input => {
+                if (input.value.trim()) {
+                    options.push(input.value.trim());
+                }
+            });
+            
+            if (options.length < 2) {
+                alert('Please provide at least 2 options');
+                return;
+            }
+            
+            const token = localStorage.getItem('adminToken');
+            
+            try {
+                const response = await fetch('/api/admin/polls', {
+                    method: 'POST',
+                    headers: {
+                        'Authorization': `Bearer ${token}`,
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        title: title,
+                        description: description,
+                        expires_at: expires || null,
+                        allow_multiple_votes: allowMultiple,
+                        options: options
+                    })
+                });
+                
+                const result = await response.json();
+                
+                if (result.success) {
+                    alert('Poll created successfully!');
+                    e.target.reset();
+                    // Reset poll options to default 2
+                    document.getElementById('pollOptions').innerHTML = `
+                        <input type="text" class="poll-option-input" placeholder="Option 1" required>
+                        <input type="text" class="poll-option-input" placeholder="Option 2" required>
+                    `;
+                    loadTabData('polls');
+                } else {
+                    alert('Failed to create poll: ' + result.error.message);
+                }
+            } catch (error) {
+                console.error('Poll creation error:', error);
+                alert('Failed to create poll. Please try again.');
+            }
+        });
+
+        async function viewPollResults(pollId) {
+            const token = localStorage.getItem('adminToken');
+            
+            try {
+                const response = await fetch(`/api/admin/polls/${pollId}/results`, {
+                    headers: {
+                        'Authorization': `Bearer ${token}`
+                    }
+                });
+                
+                const result = await response.json();
+                
+                if (result.success) {
+                    let resultsHtml = `
+                        <h3>${result.data.poll.title}</h3>
+                        <p>Total Votes: ${result.data.total_votes}</p>
+                        <div class="poll-results">
+                    `;
+                    
+                    result.data.options_results.forEach(option => {
+                        resultsHtml += `
+                            <div class="poll-option-result">
+                                <span>${option.option_text}</span>
+                                <span>${option.vote_count} votes (${option.percentage.toFixed(1)}%)</span>
+                                <div class="progress-bar">
+                                    <div class="progress-fill" style="width: ${option.percentage}%"></div>
+                                </div>
+                            </div>
+                        `;
+                    });
+                    
+                    resultsHtml += '</div>';
+                    
+                    // Show results in a modal or alert (simplified for now)
+                    alert(`Poll Results:\n${result.data.poll.title}\nTotal Votes: ${result.data.total_votes}\n\n` +
+                          result.data.options_results.map(opt => 
+                              `${opt.option_text}: ${opt.vote_count} votes (${opt.percentage.toFixed(1)}%)`
+                          ).join('\n'));
+                } else {
+                    alert('Failed to load poll results');
+                }
+            } catch (error) {
+                console.error('Error loading poll results:', error);
+                alert('Failed to load poll results');
+            }
+        }
+
+        async function togglePollStatus(pollId, newStatus) {
+            const token = localStorage.getItem('adminToken');
+            
+            try {
+                const response = await fetch(`/api/admin/polls/${pollId}`, {
+                    method: 'PUT',
+                    headers: {
+                        'Authorization': `Bearer ${token}`,
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        is_active: newStatus
+                    })
+                });
+                
+                const result = await response.json();
+                
+                if (result.success) {
+                    alert(`Poll ${newStatus ? 'activated' : 'deactivated'} successfully!`);
+                    loadTabData('polls');
+                } else {
+                    alert('Failed to update poll status');
+                }
+            } catch (error) {
+                console.error('Error updating poll status:', error);
+                alert('Failed to update poll status');
+            }
+        }
+

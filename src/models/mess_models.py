@@ -5,6 +5,49 @@ import secrets
 
 db = SQLAlchemy()
 
+class MenuOption(db.Model):
+    """Model for storing menu options that admins can edit"""
+    __tablename__ = 'menu_options'
+    
+    id = db.Column(db.Integer, primary_key=True)
+    day = db.Column(db.String(20), nullable=False)  # monday, tuesday, etc.
+    meal = db.Column(db.String(20), nullable=False)  # breakfast, lunch, snacks, dinner
+    option_number = db.Column(db.Integer, nullable=False)  # 1, 2, or 3
+    dish_name = db.Column(db.String(100), nullable=False)
+    description = db.Column(db.Text)
+    is_active = db.Column(db.Boolean, default=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    
+    # Unique constraint to prevent duplicate options for same day/meal/option
+    __table_args__ = (db.UniqueConstraint('day', 'meal', 'option_number', name='unique_menu_option'),)
+    
+    def __repr__(self):
+        return f'<MenuOption {self.day} {self.meal} option{self.option_number}: {self.dish_name}>'
+    
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'day': self.day,
+            'meal': self.meal,
+            'option_number': self.option_number,
+            'dish_name': self.dish_name,
+            'description': self.description,
+            'is_active': self.is_active,
+            'vote_count': self.get_vote_count(),
+            'created_at': self.created_at.isoformat() if self.created_at else None,
+            'updated_at': self.updated_at.isoformat() if self.updated_at else None
+        }
+    
+    def get_vote_count(self):
+        """Get the number of votes for this menu option"""
+        from sqlalchemy import func
+        return Vote.query.filter_by(
+            day=self.day, 
+            meal=self.meal, 
+            dish=self.dish_name
+        ).count()
+
 class Vote(db.Model):
     """Model for storing menu voting data"""
     __tablename__ = 'votes'
@@ -252,4 +295,107 @@ def cleanup_expired_sessions():
         db.session.delete(session)
     db.session.commit()
     return len(expired_sessions)
+
+
+class Poll(db.Model):
+    """Model for storing admin-created polls"""
+    __tablename__ = 'polls'
+    
+    id = db.Column(db.Integer, primary_key=True)
+    title = db.Column(db.String(200), nullable=False)
+    description = db.Column(db.Text)
+    created_by = db.Column(db.Integer, db.ForeignKey('admin_users.id'), nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    expires_at = db.Column(db.DateTime)
+    is_active = db.Column(db.Boolean, default=True)
+    allow_multiple_votes = db.Column(db.Boolean, default=False)
+    
+    # Relationships
+    admin = db.relationship('AdminUser', backref=db.backref('polls', lazy=True))
+    options = db.relationship('PollOption', backref='poll', lazy=True, cascade='all, delete-orphan')
+    votes = db.relationship('PollVote', backref='poll', lazy=True, cascade='all, delete-orphan')
+    
+    def __repr__(self):
+        return f'<Poll {self.title}>'
+    
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'title': self.title,
+            'description': self.description,
+            'created_by': self.created_by,
+            'created_at': self.created_at.isoformat() if self.created_at else None,
+            'expires_at': self.expires_at.isoformat() if self.expires_at else None,
+            'is_active': self.is_active,
+            'allow_multiple_votes': self.allow_multiple_votes,
+            'total_votes': self.get_total_votes(),
+            'options': [option.to_dict() for option in self.options]
+        }
+    
+    def get_total_votes(self):
+        """Get total number of votes for this poll"""
+        return PollVote.query.filter_by(poll_id=self.id).count()
+    
+    def is_expired(self):
+        """Check if the poll is expired"""
+        if not self.expires_at:
+            return False
+        return datetime.utcnow() > self.expires_at
+
+class PollOption(db.Model):
+    """Model for storing poll options"""
+    __tablename__ = 'poll_options'
+    
+    id = db.Column(db.Integer, primary_key=True)
+    poll_id = db.Column(db.Integer, db.ForeignKey('polls.id'), nullable=False)
+    option_text = db.Column(db.String(200), nullable=False)
+    option_order = db.Column(db.Integer, default=0)
+    
+    # Relationships
+    votes = db.relationship('PollVote', backref='option', lazy=True, cascade='all, delete-orphan')
+    
+    def __repr__(self):
+        return f'<PollOption {self.option_text}>'
+    
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'poll_id': self.poll_id,
+            'option_text': self.option_text,
+            'option_order': self.option_order,
+            'vote_count': self.get_vote_count()
+        }
+    
+    def get_vote_count(self):
+        """Get number of votes for this option"""
+        return PollVote.query.filter_by(option_id=self.id).count()
+
+class PollVote(db.Model):
+    """Model for storing poll votes"""
+    __tablename__ = 'poll_votes'
+    
+    id = db.Column(db.Integer, primary_key=True)
+    poll_id = db.Column(db.Integer, db.ForeignKey('polls.id'), nullable=False)
+    option_id = db.Column(db.Integer, db.ForeignKey('poll_options.id'), nullable=False)
+    user_identifier = db.Column(db.String(100), nullable=False)
+    ip_address = db.Column(db.String(45), nullable=False)
+    timestamp = db.Column(db.DateTime, default=datetime.utcnow)
+    session_id = db.Column(db.String(100))
+    
+    # Unique constraint to prevent duplicate votes (unless poll allows multiple votes)
+    __table_args__ = (db.UniqueConstraint('poll_id', 'user_identifier', name='unique_poll_vote'),)
+    
+    def __repr__(self):
+        return f'<PollVote poll:{self.poll_id} option:{self.option_id}>'
+    
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'poll_id': self.poll_id,
+            'option_id': self.option_id,
+            'user_identifier': self.user_identifier,
+            'ip_address': self.ip_address,
+            'timestamp': self.timestamp.isoformat() if self.timestamp else None,
+            'session_id': self.session_id
+        }
 

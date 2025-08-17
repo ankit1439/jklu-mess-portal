@@ -7,6 +7,7 @@ from src.routes.user import user_bp
 from src.routes.mess_routes import mess_bp
 from src.routes.admin_routes import admin_bp
 from src.routes.pdf_routes import pdf_bp
+from src.routes.poll_routes import poll_bp
 
 # Flask app setup
 app = Flask(__name__, static_folder="src/static", template_folder="src/static")
@@ -35,6 +36,7 @@ app.register_blueprint(user_bp, url_prefix='/api')
 app.register_blueprint(mess_bp, url_prefix='/api')
 app.register_blueprint(admin_bp, url_prefix='/api/admin')
 app.register_blueprint(pdf_bp, url_prefix='/api')
+app.register_blueprint(poll_bp, url_prefix='/api')
 
 # Create tables + default admin on startup
 with app.app_context():
@@ -74,3 +76,4 @@ def health_check():
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 8080))
     app.run(host="0.0.0.0", port=port)
+

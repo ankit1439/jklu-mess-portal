@@ -1,7 +1,7 @@
 from flask import Blueprint, jsonify, request
 from functools import wraps
 from src.models.mess_models import (
-    db, AdminUser, AdminSession, Vote, Feedback, Complaint, MenuSuggestion,
+    db, AdminUser, AdminSession, Vote, Feedback, Complaint, MenuSuggestion, MenuOption,
     cleanup_expired_sessions
 )
 from datetime import datetime, timedelta
@@ -1235,6 +1235,266 @@ def export_to_csv():
             'error': {
                 'code': 'EXPORT_ERROR',
                 'message': f'An error occurred while generating CSV file: {str(e)}'
+            }
+        }), 500
+
+# Menu Option Management Routes
+@admin_bp.route('/menu-options', methods=['GET'])
+@require_admin_auth
+def get_all_menu_options():
+    """Get all menu options for admin management"""
+    try:
+        menu_options = MenuOption.query.order_by(
+            MenuOption.day, MenuOption.meal, MenuOption.option_number
+        ).all()
+        
+        return jsonify({
+            'success': True,
+            'menu_options': [option.to_dict() for option in menu_options]
+        })
+        
+    except Exception as e:
+        return jsonify({
+            'success': False,
+            'error': {
+                'code': 'INTERNAL_ERROR',
+                'message': 'An error occurred while fetching menu options'
+            }
+        }), 500
+
+@admin_bp.route('/menu-options', methods=['POST'])
+@require_admin_auth
+def create_menu_option():
+    """Create a new menu option"""
+    try:
+        data = request.json
+        
+        # Validate required fields
+        required_fields = ['day', 'meal', 'option_number', 'dish_name']
+        for field in required_fields:
+            if field not in data or not data[field]:
+                return jsonify({
+                    'success': False,
+                    'error': {
+                        'code': 'MISSING_FIELD',
+                        'message': f'Missing required field: {field}'
+                    }
+                }), 400
+        
+        # Validate option_number
+        try:
+            option_number = int(data['option_number'])
+            if option_number < 1 or option_number > 3:
+                return jsonify({
+                    'success': False,
+                    'error': {
+                        'code': 'INVALID_OPTION_NUMBER',
+                        'message': 'Option number must be 1, 2, or 3'
+                    }
+                }), 400
+        except ValueError:
+            return jsonify({
+                'success': False,
+                'error': {
+                    'code': 'INVALID_OPTION_NUMBER',
+                    'message': 'Option number must be a number'
+                }
+            }), 400
+        
+        # Check if option already exists
+        existing_option = MenuOption.query.filter_by(
+            day=data['day'].lower(),
+            meal=data['meal'].lower(),
+            option_number=option_number
+        ).first()
+        
+        if existing_option:
+            return jsonify({
+                'success': False,
+                'error': {
+                    'code': 'DUPLICATE_OPTION',
+                    'message': f'Option {option_number} already exists for {data["day"]} {data["meal"]}'
+                }
+            }), 400
+        
+        # Create new menu option
+        menu_option = MenuOption(
+            day=data['day'].lower(),
+            meal=data['meal'].lower(),
+            option_number=option_number,
+            dish_name=data['dish_name'],
+            description=data.get('description', ''),
+            is_active=data.get('is_active', True)
+        )
+        
+        db.session.add(menu_option)
+        db.session.commit()
+        
+        return jsonify({
+            'success': True,
+            'message': 'Menu option created successfully',
+            'menu_option': menu_option.to_dict()
+        }), 201
+        
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({
+            'success': False,
+            'error': {
+                'code': 'INTERNAL_ERROR',
+                'message': 'An error occurred while creating menu option'
+            }
+        }), 500
+
+@admin_bp.route('/menu-options/<int:option_id>', methods=['PUT'])
+@require_admin_auth
+def update_menu_option(option_id):
+    """Update an existing menu option"""
+    try:
+        menu_option = MenuOption.query.get(option_id)
+        if not menu_option:
+            return jsonify({
+                'success': False,
+                'error': {
+                    'code': 'OPTION_NOT_FOUND',
+                    'message': 'Menu option not found'
+                }
+            }), 404
+        
+        data = request.json
+        
+        # Update fields if provided
+        if 'dish_name' in data:
+            menu_option.dish_name = data['dish_name']
+        if 'description' in data:
+            menu_option.description = data['description']
+        if 'is_active' in data:
+            menu_option.is_active = bool(data['is_active'])
+        
+        menu_option.updated_at = datetime.utcnow()
+        db.session.commit()
+        
+        return jsonify({
+            'success': True,
+            'message': 'Menu option updated successfully',
+            'menu_option': menu_option.to_dict()
+        })
+        
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({
+            'success': False,
+            'error': {
+                'code': 'INTERNAL_ERROR',
+                'message': 'An error occurred while updating menu option'
+            }
+        }), 500
+
+@admin_bp.route('/menu-options/<int:option_id>', methods=['DELETE'])
+@require_admin_auth
+def delete_menu_option(option_id):
+    """Delete a menu option"""
+    try:
+        menu_option = MenuOption.query.get(option_id)
+        if not menu_option:
+            return jsonify({
+                'success': False,
+                'error': {
+                    'code': 'OPTION_NOT_FOUND',
+                    'message': 'Menu option not found'
+                }
+            }), 404
+        
+        db.session.delete(menu_option)
+        db.session.commit()
+        
+        return jsonify({
+            'success': True,
+            'message': 'Menu option deleted successfully'
+        })
+        
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({
+            'success': False,
+            'error': {
+                'code': 'INTERNAL_ERROR',
+                'message': 'An error occurred while deleting menu option'
+            }
+        }), 500
+
+@admin_bp.route('/menu-options/bulk', methods=['POST'])
+@require_admin_auth
+def bulk_create_menu_options():
+    """Bulk create menu options for the entire week"""
+    try:
+        data = request.json
+        
+        if 'menu_data' not in data:
+            return jsonify({
+                'success': False,
+                'error': {
+                    'code': 'MISSING_FIELD',
+                    'message': 'Missing menu_data field'
+                }
+            }), 400
+        
+        menu_data = data['menu_data']
+        created_options = []
+        
+        # Clear existing options if requested
+        if data.get('clear_existing', False):
+            MenuOption.query.delete()
+            db.session.commit()
+        
+        for day, meals in menu_data.items():
+            for meal, options in meals.items():
+                for i, option_data in enumerate(options, 1):
+                    if i > 3:  # Only allow 3 options per meal
+                        break
+                    
+                    # Check if option already exists
+                    existing = MenuOption.query.filter_by(
+                        day=day.lower(),
+                        meal=meal.lower(),
+                        option_number=i
+                    ).first()
+                    
+                    if existing:
+                        # Update existing option
+                        existing.dish_name = option_data.get('dish_name', f'Option {i}')
+                        existing.description = option_data.get('description', '')
+                        existing.is_active = option_data.get('is_active', True)
+                        existing.updated_at = datetime.utcnow()
+                        created_options.append(existing.to_dict())
+                    else:
+                        # Create new option
+                        new_option = MenuOption(
+                            day=day.lower(),
+                            meal=meal.lower(),
+                            option_number=i,
+                            dish_name=option_data.get('dish_name', f'Option {i}'),
+                            description=option_data.get('description', ''),
+                            is_active=option_data.get('is_active', True)
+                        )
+                        db.session.add(new_option)
+                        created_options.append(new_option.to_dict())
+        
+        db.session.commit()
+        
+        return jsonify({
+            'success': True,
+            'message': f'Successfully created/updated {len(created_options)} menu options',
+            'menu_options': created_options
+        }), 201
+        
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({
+            'success': False,
+            'error': {
+                'code': 'INTERNAL_ERROR',
+                'message': f'An error occurred while bulk creating menu options: {str(e)}'
             }
         }), 500
 

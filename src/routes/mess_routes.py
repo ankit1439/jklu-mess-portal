@@ -1,6 +1,6 @@
 from flask import Blueprint, jsonify, request
 from src.models.mess_models import (
-    db, Vote, Feedback, Complaint, MenuSuggestion, 
+    db, Vote, Feedback, Complaint, MenuSuggestion, MenuOption,
     create_user_identifier
 )
 from datetime import datetime
@@ -27,6 +27,66 @@ def create_session_id():
     session_data = f"{timestamp}:{ip}:{user_agent}"
     return hashlib.md5(session_data.encode()).hexdigest()
 
+@mess_bp.route('/menu-options', methods=['GET'])
+def get_menu_options():
+    """Get all menu options with vote counts"""
+    try:
+        menu_options = MenuOption.query.filter_by(is_active=True).order_by(
+            MenuOption.day, MenuOption.meal, MenuOption.option_number
+        ).all()
+        
+        # Group options by day and meal
+        menu_data = {}
+        days = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']
+        meals = ['breakfast', 'lunch', 'snacks', 'dinner']
+        
+        for day in days:
+            menu_data[day] = {}
+            for meal in meals:
+                menu_data[day][meal] = []
+        
+        for option in menu_options:
+            if option.day in menu_data and option.meal in menu_data[option.day]:
+                menu_data[option.day][option.meal].append(option.to_dict())
+        
+        return jsonify({
+            'success': True,
+            'menu_data': menu_data
+        })
+        
+    except Exception as e:
+        return jsonify({
+            'success': False,
+            'error': {
+                'code': 'INTERNAL_ERROR',
+                'message': 'An error occurred while fetching menu options'
+            }
+        }), 500
+
+@mess_bp.route('/menu-options/<day>/<meal>', methods=['GET'])
+def get_menu_options_for_meal(day, meal):
+    """Get menu options for a specific day and meal"""
+    try:
+        options = MenuOption.query.filter_by(
+            day=day.lower(),
+            meal=meal.lower(),
+            is_active=True
+        ).order_by(MenuOption.option_number).all()
+        
+        return jsonify({
+            'success': True,
+            'options': [option.to_dict() for option in options]
+        })
+        
+    except Exception as e:
+        return jsonify({
+            'success': False,
+            'error': {
+                'code': 'INTERNAL_ERROR',
+                'message': 'An error occurred while fetching menu options'
+            }
+        }), 500
+
 @mess_bp.route('/vote', methods=['POST'])
 def submit_vote():
     """Submit a vote for a meal"""
@@ -51,7 +111,25 @@ def submit_vote():
         user_identifier = create_user_identifier(ip_address, user_agent)
         session_id = create_session_id()
         
-        # Check if user has already voted for this meal
+        # Create vote key for cookie
+        vote_key = f"vote_{data['day'].lower()}_{data['meal'].lower()}"
+        
+        # Check if user has already voted for this meal using cookie
+        cookie_value = request.cookies.get(vote_key)
+        if cookie_value:
+            return jsonify({
+                'success': False,
+                'error': {
+                    'code': 'DUPLICATE_VOTE',
+                    'message': 'You have already voted for this meal',
+                    'details': {
+                        'day': data['day'],
+                        'meal': data['meal']
+                    }
+                }
+            }), 400
+        
+        # Also check database as fallback
         existing_vote = Vote.query.filter_by(
             day=data['day'].lower(),
             meal=data['meal'].lower(),
@@ -84,11 +162,26 @@ def submit_vote():
         db.session.add(vote)
         db.session.commit()
         
-        return jsonify({
+        # Create response with cookie
+        response = jsonify({
             'success': True,
             'message': 'Vote submitted successfully',
             'vote_id': vote.id
-        }), 201
+        })
+        
+        # Set cookie to prevent duplicate voting (expires in 7 days)
+        from datetime import datetime, timedelta
+        expires = datetime.utcnow() + timedelta(days=7)
+        response.set_cookie(
+            vote_key, 
+            value=str(vote.id),
+            expires=expires,
+            httponly=True,
+            secure=False,  # Set to True in production with HTTPS
+            samesite='Lax'
+        )
+        
+        return response, 201
         
     except Exception as e:
         db.session.rollback()
@@ -191,7 +284,7 @@ def submit_complaint():
                 }), 400
         
         # Validate urgency level
-        valid_urgency_levels = ['low', 'medium', 'high', 'urgent']
+        valid_urgency_levels = ['low', 'medium', 'high', 'urgent', 'critical']
         if data['urgency'].lower() not in valid_urgency_levels:
             return jsonify({
                 'success': False,
@@ -313,7 +406,19 @@ def check_vote_status():
                     }
                 }), 400
         
-        # Get client information
+        # Create vote key for cookie
+        vote_key = f"vote_{data['day'].lower()}_{data['meal'].lower()}"
+        
+        # Check cookie first
+        cookie_value = request.cookies.get(vote_key)
+        if cookie_value:
+            return jsonify({
+                'success': True,
+                'has_voted': True,
+                'vote_details': {'vote_id': cookie_value, 'source': 'cookie'}
+            }), 200
+        
+        # Fallback to database check
         ip_address = get_client_ip()
         user_agent = get_user_agent()
         user_identifier = create_user_identifier(ip_address, user_agent)
